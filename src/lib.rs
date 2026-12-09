@@ -15,6 +15,39 @@ use std::{
 };
 use url::Url;
 
+fn request_error(service: &str, error: reqwest::Error) -> String {
+    use std::error::Error;
+    let summary = if error.is_timeout() {
+        "истекло время ожидания"
+    } else if error.is_connect() {
+        "не удалось установить соединение"
+    } else if error.is_decode() {
+        "не удалось разобрать ответ сервера"
+    } else {
+        "не удалось выполнить запрос"
+    };
+    // Redirects and media requests may carry credentials in their URL.
+    // Only the origin belongs in diagnostics, never the request, headers or body.
+    let origin = error.url().map(|u| u.origin().ascii_serialization());
+    let mut message = format!("{service} · {summary}");
+    if let Some(origin) = origin {
+        message.push_str(&format!(" ({origin})"));
+    }
+    let error = error.without_url();
+    let mut cause = error.source();
+    while let Some(err) = cause {
+        if !err.is::<reqwest::Error>() {
+            let detail = err.to_string();
+            if !detail.contains("://") && !message.ends_with(&detail) {
+                message.push_str(" · ");
+                message.push_str(&detail);
+            }
+        }
+        cause = err.source();
+    }
+    message
+}
+
 pub(crate) fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -200,7 +233,7 @@ impl Client {
         let response = self.http.post(endpoint).form(&form).send().map_err(|e| {
             let may_use_stale = e.is_timeout() || e.is_connect();
             ApiFailure {
-                message: e.without_url().to_string(),
+                message: request_error("Navidrome", e),
                 may_use_stale,
             }
         })?;
@@ -213,7 +246,7 @@ impl Client {
             });
         }
         let json: serde_json::Value = response.json().map_err(|e| ApiFailure {
-            message: e.without_url().to_string(),
+            message: request_error("Navidrome", e),
             may_use_stale: false,
         })?;
         let body = json.get("subsonic-response").ok_or_else(|| ApiFailure {

@@ -4,6 +4,7 @@ mod gui;
 mod mpris;
 mod player;
 mod tui;
+mod update;
 use clify::{
     audiomuse::{AudioMuse, Authentication, Mood, SimilarOptions},
     cache::CacheStats,
@@ -25,6 +26,15 @@ use std::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--version"] || args == ["-V"] {
+        println!("CLIFY {}", update::VERSION);
+        return Ok(());
+    }
+    if args == ["--update"] {
+        let (message, _) = update::run()?;
+        println!("{message}");
+        return Ok(());
+    }
     if args == ["--gui"] {
         #[cfg(feature = "desktop")]
         return gui::run().map_err(Into::into);

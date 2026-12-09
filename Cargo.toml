@@ -1,12 +1,12 @@
 [package]
 name = "clify"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A terminal music client for Navidrome and AudioMuse-AI"
 
 [features]
 default = ["tui"]
-tui = ["dep:rustfft", "dep:image", "dep:mpris-server", "dep:tokio", "dep:ratatui", "dep:crossterm", "dep:ratatui-image", "dep:ansi-to-tui", "dep:tempfile", "dep:unicode-width"]
+tui = ["dep:rustfft", "dep:image", "dep:mpris-server", "dep:tokio", "dep:ratatui", "dep:crossterm", "dep:ratatui-image", "dep:ansi-to-tui", "dep:tempfile", "dep:unicode-width", "dep:semver", "dep:self-replace", "dep:tar", "dep:flate2", "dep:zip"]
 desktop = ["tui", "dep:eframe"]
 
 [[bin]]
@@ -16,12 +16,13 @@ required-features = ["tui"]
 
 [dependencies]
 rustfft = { version = "6.4", default-features = false, optional = true }
-ratatui = { version = "0.30.1", default-features = false, features = ["crossterm_0_29"], optional = true }
+ratatui = { version = "0.30.1", default-features = false, features = ["crossterm_0_29", "unstable-rendered-line-info"], optional = true }
 crossterm = { version = "0.29", optional = true }
 ratatui-image = { version = "11.1", default-features = false, features = ["crossterm"], optional = true }
 ansi-to-tui = { version = "8", optional = true }
 tempfile = { version = "3", optional = true }
 unicode-width = { version = "0.2", optional = true }
+semver = { version = "1", optional = true }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "persistence"], optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 directories = "6"
@@ -32,6 +33,14 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+
+[target.'cfg(unix)'.dependencies]
+flate2 = { version = "1", optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+self-replace = { version = "1.5", optional = true }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mpris-server = { version = "0.10", features = ["tokio"], optional = true }

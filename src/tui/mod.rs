@@ -26,6 +26,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Config {
+    auto_update: bool,
     mode: Mode,
     player: Option<Preferences>,
     login: Option<LoginHint>,
@@ -75,7 +76,7 @@ impl Drop for TerminalGuard {
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    const USAGE:&str="CLIFY · терминальный клиент Navidrome\n\nclify [--cover auto|kitty|iterm2|sixel|chafa|blocks|off]\nclify --gui  (сборка с --features desktop)\n\nTab — разделы, ↑↓ — выбор, Enter — открыть, v — WIRED, ? — справка, q — выход.";
+    const USAGE:&str="CLIFY · терминальный клиент Navidrome\n\nclify [--cover auto|kitty|iterm2|sixel|chafa|blocks|off]\nclify --update  · установить текущий релиз\nclify --version\nclify --gui  (сборка с --features desktop)\n\nTab — разделы, ↑↓ — выбор, Enter — открыть, F2 — подробности статуса, v — WIRED, ? — справка, q — выход.";
     let override_mode = match args {
         [] => None,
         [arg] if matches!(arg.as_str(), "-h" | "--help") => {
@@ -104,6 +105,7 @@ pub(super) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let mut ui = Screen::new(picker, mode);
+    ui.auto_update = config.auto_update && update::supported();
     ui.wired.layer = config.wired_layer;
     ui.wired.dial = config.dial;
     if login.is_some() {
@@ -112,6 +114,7 @@ pub(super) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     while !ui.quit {
         let connected = app.client.is_some();
         app.poll();
+        ui.poll_update(&mut app);
         if !connected && app.client.is_some() {
             login = Some(LoginHint {
                 server: app.server.clone(),
@@ -132,6 +135,7 @@ pub(super) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let mode = ui.saved_mode.unwrap_or(config.mode);
     Config {
+        auto_update: ui.auto_update,
         mode,
         player: Some(app.preferences()),
         wired_layer: ui.wired.layer,
@@ -256,6 +260,7 @@ impl Editor {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
+    Status,
     Tab(usize),
     Row(usize),
     Back,
@@ -275,6 +280,11 @@ enum Hit {
     Wired(wired::Command),
 }
 struct Screen {
+    auto_update: bool,
+    last_update_check: Option<Instant>,
+    update_task: Option<std::thread::JoinHandle<Result<(String, bool), String>>>,
+    restart_for_update: bool,
+    update_status: String,
     view: View,
     tab: usize,
     history: Vec<(View, usize)>,
@@ -285,6 +295,9 @@ struct Screen {
     list_rect: Rect,
     last_click: Option<(View, usize, Instant)>,
     editor: Option<Editor>,
+    status_details: Option<String>,
+    status_scroll: u16,
+    status_max_scroll: u16,
     small: bool,
     art: Artwork,
     wired: wired::Wired,
@@ -296,6 +309,11 @@ struct Screen {
 impl Screen {
     fn new(picker: Picker, mode: Mode) -> Self {
         Self {
+            auto_update: false,
+            last_update_check: None,
+            update_task: None,
+            restart_for_update: false,
+            update_status: format!("CLIFY {}", update::VERSION),
             view: View::Login,
             tab: 0,
             history: vec![],
@@ -306,6 +324,9 @@ impl Screen {
             list_rect: Rect::default(),
             last_click: None,
             editor: None,
+            status_details: None,
+            status_scroll: 0,
+            status_max_scroll: 0,
             small: false,
             wired: wired::Wired::default(),
             art: Artwork::new(picker, mode),
@@ -313,6 +334,40 @@ impl Screen {
             quit: false,
             seed: None,
             query: String::new(),
+        }
+    }
+    fn start_update(&mut self) {
+        if self.update_task.is_none() && !self.restart_for_update {
+            self.last_update_check = Some(Instant::now());
+            self.update_status = "Проверка GitHub Releases…".into();
+            self.update_task = Some(std::thread::spawn(update::run));
+        }
+    }
+    fn poll_update(&mut self, app: &mut App) {
+        if self
+            .update_task
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            let result = self
+                .update_task
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err("Не удалось завершить проверку обновлений".into()));
+            let (message, installed) = result.unwrap_or_else(|e| (e, false));
+            self.restart_for_update = installed;
+            self.update_status = message;
+            if installed || self.view == View::Settings {
+                app.status.clone_from(&self.update_status);
+            }
+        }
+        if self.auto_update
+            && self
+                .last_update_check
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600))
+        {
+            self.start_update();
         }
     }
     fn set_view(&mut self, v: View, cursor: usize) {
@@ -470,14 +525,16 @@ impl Screen {
                     MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                         if self.editor.is_none() && self.list_rect.contains(pos) =>
                     {
-                        self.move_cursor(
-                            if m.kind == MouseEventKind::ScrollUp {
-                                -3
-                            } else {
-                                3
-                            },
-                            app,
-                        );
+                        let step = if m.kind == MouseEventKind::ScrollUp {
+                            -3
+                        } else {
+                            3
+                        };
+                        if self.status_details.is_some() {
+                            self.scroll_details(step);
+                        } else {
+                            self.move_cursor(step.into(), app);
+                        }
                     }
                     MouseEventKind::Down(MouseButton::Left) => {
                         if let Some((rect, hit)) = self
@@ -488,6 +545,7 @@ impl Screen {
                             .copied()
                         {
                             match hit {
+                                Hit::Status => self.toggle_details(app),
                                 Hit::OpenWired => self.open_wired(app),
                                 Hit::Wired(wired::Command::Scale) => {
                                     self.wired.dial.click(m.column - rect.x, rect.width)
@@ -530,6 +588,18 @@ impl Screen {
     }
     fn help(&mut self) {
         self.open(View::Help);
+    }
+    fn toggle_details(&mut self, app: &App) {
+        if self.status_details.take().is_none() {
+            self.status_details = Some(clean(&app.status));
+            self.status_scroll = 0;
+        }
+    }
+    fn scroll_details(&mut self, step: i16) {
+        self.status_scroll = self
+            .status_scroll
+            .saturating_add_signed(step)
+            .min(self.status_max_scroll);
     }
     fn edit(&mut self, f: Field, s: String) {
         self.editor = Some(Editor::new(f, s));
@@ -577,6 +647,20 @@ impl Screen {
             }
             return;
         }
+        if self.status_details.is_some() {
+            let page = self.list_rect.height as i16;
+            match k.code {
+                Esc | Enter | F(2) => self.toggle_details(app),
+                Up | Char('k') => self.scroll_details(-1),
+                Down | Char('j') => self.scroll_details(1),
+                PageUp => self.scroll_details(-page),
+                PageDown => self.scroll_details(page),
+                Home => self.status_scroll = 0,
+                End => self.status_scroll = self.status_max_scroll,
+                _ => (),
+            }
+            return;
+        }
         if self.view == View::Wired && self.wired.layer == wired::Layer::Dial {
             let cmd = match k.code {
                 Char('[') | Left => Some(wired::Command::StepDial(-1)),
@@ -590,6 +674,7 @@ impl Screen {
             }
         }
         match k.code {
+            F(2) => self.toggle_details(app),
             Char('v') => self.open_wired(app),
             Char('m') if self.view == View::Wired => self.wired_command(wired::Command::Cycle, app),
             Char('h') if self.view == View::Wired && self.wired.layer != wired::Layer::Dial => {
@@ -670,6 +755,25 @@ mod tests {
             }),
             app,
         );
+    }
+
+    #[test]
+    fn status_details_wrap_scroll_and_close_without_changing_login_selection() {
+        let mut a = App::new(None);
+        a.status = format!("{} cause-at-end", "network detail ".repeat(80));
+        let mut ui = Screen::new(Picker::halfblocks(), Mode::Off);
+        ui.cursor = 3;
+        draw(&mut ui, &a, 36, 12);
+        click(&mut ui, &mut a, Position::new(1, 11));
+        assert!(draw(&mut ui, &a, 36, 12).contains("Подробности статуса"));
+        a.status = "Другой статус".into();
+        press(&mut ui, &mut a, KeyCode::End);
+        assert!(draw(&mut ui, &a, 36, 12).contains("cause-at-end"));
+        press(&mut ui, &mut a, KeyCode::Esc);
+        assert!(ui.status_details.is_none());
+        assert_eq!(ui.cursor, 3);
+        press(&mut ui, &mut a, KeyCode::F(2));
+        assert!(draw(&mut ui, &a, 36, 12).contains("Другой статус"));
     }
 
     #[test]

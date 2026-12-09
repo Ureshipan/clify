@@ -249,7 +249,11 @@ impl eframe::App for App {
             }
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                ui.label(RichText::new(&self.status).size(11.0).color(Color32::GRAY));
+                ui.add(
+                    egui::Label::new(RichText::new(&self.status).size(11.0).color(Color32::GRAY))
+                        .wrap()
+                        .selectable(true),
+                );
             });
             ui.add_space(7.0);
         });

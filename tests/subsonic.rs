@@ -80,6 +80,35 @@ fn creates_playlist_with_repeated_song_parameters_and_no_plaintext_password() {
 }
 
 #[test]
+fn login_transport_error_includes_the_network_cause_without_credentials() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    drop(socket);
+    let error = Client::new(
+        &format!("http://{addr}/private-mount"),
+        "private-user",
+        "private-password",
+    )
+    .unwrap()
+    .ping()
+    .unwrap_err();
+    assert!(
+        error.contains("соединение") && error.contains(&addr.to_string()),
+        "{error}"
+    );
+    assert!(error.contains("os error"), "{error}");
+    for private in [
+        "private-user",
+        "private-password",
+        "private-mount",
+        "t=",
+        "s=",
+    ] {
+        assert!(!error.contains(private), "{error}");
+    }
+}
+
+#[test]
 fn surfaces_subsonic_error_even_when_http_succeeds() {
     let (url, _rx) = server(
         r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#,

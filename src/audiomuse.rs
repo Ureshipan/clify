@@ -113,7 +113,7 @@ impl AudioMuse {
                     .header("X-Requested-With", "XMLHttpRequest")
                     .json(&json!({"user":username, "password":password}))
                     .send()
-                    .map_err(|e| e.without_url().to_string())?;
+                    .map_err(|e| crate::request_error("AudioMuse-AI", e))?;
                 if !resp.status().is_success() {
                     return Err(Self::error(resp));
                 }
@@ -165,13 +165,13 @@ impl AudioMuse {
         let response = self
             .authorized(req)
             .send()
-            .map_err(|e| e.without_url().to_string())?;
+            .map_err(|e| crate::request_error("AudioMuse-AI", e))?;
         if !response.status().is_success() {
             return Err(Self::error(response));
         }
         response
             .json()
-            .map_err(|e| format!("Некорректный ответ AudioMuse-AI: {}", e.without_url()))
+            .map_err(|e| crate::request_error("AudioMuse-AI", e))
     }
     pub fn moods(&self) -> Result<BTreeMap<String, Vec<Mood>>, String> {
         let req = self.http.get(self.endpoint("api/mood_centroids")?);

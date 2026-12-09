@@ -50,6 +50,8 @@ jobs:
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
       - name: Build the terminal client
         run: cargo +stable build --locked --release --bin clify --target ${{ matrix.target }}
+      - name: Verify native update package and replacement
+        run: cargo +stable test --locked --release --bin clify --target ${{ matrix.target }} update::tests
       - name: Package and run the archived executable
         if: runner.os != 'Windows'
         shell: bash
@@ -57,6 +59,9 @@ jobs:
           tar -czf "$ARCHIVE" -C "$BIN_DIR" clify
           tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/clify" --help
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$("$RUNNER_TEMP/clify" --version)" = "CLIFY ${GITHUB_REF_NAME#v}"
+          fi
       - name: Package and run the archived Windows executable
         if: runner.os == 'Windows'
         shell: pwsh
@@ -64,6 +69,11 @@ jobs:
           Compress-Archive -LiteralPath "$env:BIN_DIR/clify.exe" -DestinationPath $env:ARCHIVE
           Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath "$env:RUNNER_TEMP/clify-smoke"
           & "$env:RUNNER_TEMP/clify-smoke/clify.exe" --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = & "$env:RUNNER_TEMP/clify-smoke/clify.exe" --version
+            if ($version -ne "CLIFY $($env:GITHUB_REF_NAME.Substring(1))") { throw "Tag and binary version differ" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.archive }}

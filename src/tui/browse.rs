@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Clone, Copy)]
 enum Action {
+    ToggleAutoUpdate,
+    CheckUpdate,
     Edit(Field),
     Connect,
     Songs,
@@ -72,6 +74,7 @@ const HELP: &[&str] = &[
     "Enter    Сохранить поле",
     "Esc    Отменить ввод",
     "? / F1    Справка",
+    "F2    Полный текст строки статуса",
     "q / Ctrl+C    Выйти",
 ];
 
@@ -231,6 +234,16 @@ impl Screen {
                     ]);
                 } else {
                     m.push(item("Войти в Navidrome", Show(View::Login)));
+                }
+                if update::supported() {
+                    m.push(item(
+                        &format!("Автообновление   {}", toggle(self.auto_update)),
+                        ToggleAutoUpdate,
+                    ));
+                    m.push(item(
+                        &format!("Проверить обновления   ·   {}", self.update_status),
+                        CheckUpdate,
+                    ));
                 }
                 m.push(item("Справка по управлению", Show(View::Help)));
                 m.push(item("Выход", Quit));
@@ -565,6 +578,16 @@ impl Screen {
     fn command(&mut self, cmd: Action, a: &mut App) {
         use Action::*;
         match cmd {
+            ToggleAutoUpdate => {
+                self.auto_update = !self.auto_update;
+                if self.auto_update {
+                    self.start_update();
+                }
+            }
+            CheckUpdate => {
+                self.start_update();
+                a.status.clone_from(&self.update_status);
+            }
             Edit(f) => {
                 let value = match f {
                     Field::Server => &a.server,

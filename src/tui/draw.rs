@@ -229,6 +229,15 @@ impl Screen {
             .style(Style::new().fg(MUTED)),
             bar,
         );
+        let mut status_text = status;
+        self.button(
+            f,
+            &mut status_text,
+            " [F2] ",
+            Hit::Status,
+            Style::new().fg(accent),
+        );
+        self.hits.push((status_text, Hit::Status));
         f.render_widget(
             Paragraph::new(format!(
                 " {}{}",
@@ -236,9 +245,36 @@ impl Screen {
                 clean(&a.status)
             ))
             .style(Style::new().fg(MUTED)),
-            status,
+            status_text,
         );
-        if self.editor.is_some() {
+        if let Some(detail) = &self.status_details {
+            self.hits.clear();
+            f.render_widget(Clear, area);
+            let border = frame("Подробности статуса", accent);
+            let inner = border.inner(area);
+            f.render_widget(border, area);
+            let [content, footer] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+            let text = Paragraph::new(detail.as_str()).wrap(Wrap { trim: true });
+            self.status_max_scroll = text
+                .line_count(content.width)
+                .saturating_sub(content.height.into())
+                .min(u16::MAX as usize) as u16;
+            self.status_scroll = self.status_scroll.min(self.status_max_scroll);
+            self.list_rect = content;
+            f.render_widget(text.scroll((self.status_scroll, 0)), content);
+            let mut bar = footer;
+            self.button(
+                f,
+                &mut bar,
+                " Esc · Закрыть ",
+                Hit::Status,
+                Style::new().bg(accent).fg(Color::Black),
+            );
+            if self.status_max_scroll > 0 {
+                f.render_widget(Paragraph::new(" ↑↓ · прокрутка"), bar);
+            }
+        } else if self.editor.is_some() {
             self.draw_editor(f, accent);
         }
     }
