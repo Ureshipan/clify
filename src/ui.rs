@@ -2,7 +2,7 @@
 use super::*;
 
 impl App {
-    pub(super) fn login_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn login_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "01 / CONNECTION",
@@ -27,7 +27,7 @@ impl App {
             .add_enabled(!self.busy, egui::Button::new("ПОДКЛЮЧИТЬСЯ  →"))
             .clicked()
         {
-            self.connect(ctx);
+            self.connect();
         }
         ui.add_space(15.0);
         ui.label(
@@ -36,7 +36,7 @@ impl App {
                 .color(Color32::GRAY),
         );
     }
-    pub(super) fn library_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn library_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "02 / LIBRARY",
@@ -63,7 +63,7 @@ impl App {
                 self.album_artist = None;
                 self.album_offset = 0;
                 let c = self.client.clone().unwrap();
-                self.spawn(ctx, move || Message::Albums(0, None, c.albums(0, 50)));
+                self.spawn(move || Message::Albums(0, None, c.albums(0, 50)));
             }
             if ui
                 .add_enabled(
@@ -75,7 +75,7 @@ impl App {
             {
                 self.library_view = LibraryView::Artists;
                 let c = self.client.clone().unwrap();
-                self.spawn(ctx, move || Message::Artists(c.artists()));
+                self.spawn(move || Message::Artists(c.artists()));
             }
         });
         ui.add_space(10.0);
@@ -96,7 +96,7 @@ impl App {
                     let id = album.id.clone();
                     self.open_playlist = None;
                     self.library_view = LibraryView::Songs;
-                    self.spawn(ctx, move || Message::Songs(c.album_songs(&id)));
+                    self.spawn(move || Message::Songs(c.album_songs(&id)));
                 }
             }
             if self.album_artist.is_none() {
@@ -110,9 +110,7 @@ impl App {
                     {
                         let offset = self.album_offset.saturating_sub(50);
                         let c = self.client.clone().unwrap();
-                        self.spawn(ctx, move || {
-                            Message::Albums(offset, None, c.albums(offset, 50))
-                        });
+                        self.spawn(move || Message::Albums(offset, None, c.albums(offset, 50)));
                     }
                     ui.label(format!("Страница {}", self.album_offset / 50 + 1));
                     if ui
@@ -124,9 +122,7 @@ impl App {
                     {
                         let offset = self.album_offset + 50;
                         let c = self.client.clone().unwrap();
-                        self.spawn(ctx, move || {
-                            Message::Albums(offset, None, c.albums(offset, 50))
-                        });
+                        self.spawn(move || Message::Albums(offset, None, c.albums(offset, 50)));
                     }
                 });
             }
@@ -169,9 +165,7 @@ impl App {
                 self.library_view = LibraryView::Albums;
                 self.albums.clear();
                 self.album_artist = Some(name.clone());
-                self.spawn(ctx, move || {
-                    Message::Albums(0, Some(name), c.artist_albums(&id))
-                });
+                self.spawn(move || Message::Albums(0, Some(name), c.artist_albums(&id)));
             }
             return;
         }
@@ -188,13 +182,13 @@ impl App {
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && !self.busy)
             {
-                self.load_songs(ctx, Some(self.query.clone()));
+                self.load_songs(Some(self.query.clone()));
             }
             if ui
                 .add_enabled(!self.busy, egui::Button::new("Случайные"))
                 .clicked()
             {
-                self.load_songs(ctx, None);
+                self.load_songs(None);
             }
             if ui
                 .add_enabled(!self.busy, egui::Button::new("Избранное"))
@@ -202,7 +196,7 @@ impl App {
             {
                 let c = self.client.clone().unwrap();
                 self.open_playlist = None;
-                self.spawn(ctx, move || Message::Songs(c.favorite_songs()));
+                self.spawn(move || Message::Songs(c.favorite_songs()));
             }
         });
         if ui
@@ -230,7 +224,7 @@ impl App {
                 {
                     let c = self.client.clone().unwrap();
                     let id = self.selected.as_ref().unwrap().id.clone();
-                    self.spawn(ctx, move || {
+                    self.spawn(move || {
                         Message::FavoriteUpdated(c.set_favorite(&id, favorite), favorite)
                     });
                 }
@@ -251,7 +245,7 @@ impl App {
                     {
                         let c = self.client.clone().unwrap();
                         let id = selected.id.clone();
-                        self.spawn(ctx, move || {
+                        self.spawn(move || {
                             let result = c.rate_song(&id, rating);
                             Message::Rated(id, rating, result)
                         });
@@ -266,7 +260,7 @@ impl App {
                 {
                     let c = self.client.clone().unwrap();
                     let id = selected.id.clone();
-                    self.spawn(ctx, move || {
+                    self.spawn(move || {
                         let result = c.rate_song(&id, 0);
                         Message::Rated(id, 0, result)
                     });
@@ -274,9 +268,9 @@ impl App {
             });
         }
         ui.add_space(15.0);
-        self.song_list(ui, ctx);
+        self.song_list(ui);
     }
-    pub(super) fn mix_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn mix_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "03 / DISCOVER",
@@ -365,7 +359,7 @@ impl App {
                         .clicked()
                     {
                         let c = self.client.clone().unwrap();
-                        self.spawn(ctx, move || Message::Genres(c.genres()));
+                        self.spawn(move || Message::Genres(c.genres()));
                     }
                     egui::ComboBox::from_id_salt("genre")
                         .selected_text(if self.genre.is_empty() {
@@ -429,14 +423,14 @@ impl App {
                 let count = self.mix_count;
                 if self.mix_mode == MixMode::Navidrome {
                     let c = self.client.clone().unwrap();
-                    self.spawn(ctx, move || Message::Songs(c.similar(&id, count)));
+                    self.spawn(move || Message::Songs(c.similar(&id, count)));
                 } else if self.mix_mode == MixMode::Wave {
                     let c = self.client.clone().unwrap();
-                    self.spawn(ctx, move || Message::Songs(c.favorite_wave(count)));
+                    self.spawn(move || Message::Songs(c.favorite_wave(count)));
                 } else if self.mix_mode == MixMode::Genre {
                     let c = self.client.clone().unwrap();
                     let genre = self.genre.clone();
-                    self.spawn(ctx, move || Message::Songs(c.genre_songs(&genre, count)));
+                    self.spawn(move || Message::Songs(c.genre_songs(&genre, count)));
                 } else {
                     let muse = self.muse.clone().unwrap();
                     let mode = self.mix_mode;
@@ -453,7 +447,7 @@ impl App {
                         radius: self.mix_radius,
                         mood_similarity: self.mix_mood_filter,
                     };
-                    self.spawn(ctx, move || {
+                    self.spawn(move || {
                         Message::Songs(match mode {
                             MixMode::Track => muse.similar(&id, None, options),
                             MixMode::Mood => muse.similar(
@@ -501,13 +495,13 @@ impl App {
                     ),
                     _ => unreachable!(),
                 };
-                self.start_wave(source, ctx);
+                self.start_wave(source);
             }
         }
         ui.add_space(15.0);
-        self.song_list(ui, ctx);
+        self.song_list(ui);
     }
-    pub(super) fn playlists_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn playlists_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "04 / PLAYLISTS",
@@ -520,7 +514,7 @@ impl App {
             .clicked()
         {
             let c = self.client.clone().unwrap();
-            self.spawn(ctx, move || {
+            self.spawn(move || {
                 c.invalidate_metadata();
                 Message::Playlists(c.playlists())
             });
@@ -536,7 +530,7 @@ impl App {
                 {
                     let c = self.client.clone().unwrap();
                     let id = p.id.clone();
-                    self.spawn(ctx, move || {
+                    self.spawn(move || {
                         let songs = c.playlist(&id);
                         Message::PlaylistLoaded(id, songs)
                     });
@@ -551,7 +545,7 @@ impl App {
                     let c = self.client.clone().unwrap();
                     let id = p.id.clone();
                     let song = self.selected.as_ref().unwrap().id.clone();
-                    self.spawn(ctx, move || {
+                    self.spawn(move || {
                         let result = c.add_to_playlist(&id, &song).and_then(|()| c.playlist(&id));
                         Message::PlaylistLoaded(id, result)
                     });
@@ -574,9 +568,7 @@ impl App {
                 let c = self.client.clone().unwrap();
                 let name = self.playlist_name.clone();
                 let songs = self.songs.clone();
-                self.spawn(ctx, move || {
-                    Message::Created(c.create_playlist(&name, &songs))
-                });
+                self.spawn(move || Message::Created(c.create_playlist(&name, &songs)));
             }
         });
         ui.add_space(15.0);
@@ -593,7 +585,7 @@ impl App {
                     {
                         let c = self.client.clone().unwrap();
                         let id = id.clone();
-                        self.spawn(ctx, move || {
+                        self.spawn(move || {
                             Message::PlaylistUpdated(
                                 c.remove_from_playlist(&id, index)
                                     .and_then(|()| c.playlist(&id)),
@@ -606,21 +598,21 @@ impl App {
                         label,
                     );
                     if response.clicked() {
-                        self.select(song.clone(), ctx);
+                        self.select(song.clone());
                     }
                     if response.double_clicked() {
                         self.resume_position = None;
                         self.end_wave();
                         self.queue = self.songs.clone();
-                        self.play_index(index, ctx);
+                        self.play_index(index);
                     }
                 });
             }
         } else {
-            self.song_list(ui, ctx);
+            self.song_list(ui);
         }
     }
-    pub(super) fn queue_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn queue_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "05 / QUEUE",
@@ -647,7 +639,7 @@ impl App {
                     .map(|(_, seconds)| seconds)
                     .unwrap_or(self.position)
                     .max(0.0);
-                self.spawn(ctx, move || {
+                self.spawn(move || {
                     Message::QueueSaved(c.save_queue(
                         &songs,
                         current.as_deref(),
@@ -660,7 +652,7 @@ impl App {
                 .clicked()
             {
                 let c = self.client.clone().unwrap();
-                self.spawn(ctx, move || Message::QueueLoaded(c.saved_queue()));
+                self.spawn(move || Message::QueueLoaded(c.saved_queue()));
             }
             if ui
                 .add_enabled(
@@ -734,12 +726,12 @@ impl App {
                     .selectable_label(self.queue_index == Some(index), label)
                     .double_clicked()
                 {
-                    self.play_index(index, ctx);
+                    self.play_index(index);
                 }
             });
         }
     }
-    pub(super) fn lyrics_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn lyrics_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "06 / LYRICS",
@@ -763,7 +755,7 @@ impl App {
             let c = self.client.clone().unwrap();
             let id = self.selected.as_ref().unwrap().id.clone();
             let revision = self.session_revision;
-            self.spawn(ctx, move || {
+            self.spawn(move || {
                 let lyrics = c.lyrics(&id);
                 Message::Lyrics(revision, id, lyrics)
             });
@@ -829,7 +821,6 @@ impl App {
                         if let Some(position) = lyrics.seek_position(index) {
                             self.last_listened_position = None;
                             self.player_command(
-                                ctx,
                                 PlayerAction::Seek,
                                 serde_json::json!(["seek", position, "absolute+exact"]),
                             );
@@ -839,7 +830,7 @@ impl App {
             }
         }
     }
-    pub(super) fn settings_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
+    pub(super) fn settings_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         Self::heading(
             ui,
             "05 / SETTINGS",
@@ -926,9 +917,7 @@ impl App {
                         password: self.muse_password.clone(),
                     },
                 };
-                self.spawn(ctx, move || {
-                    Message::MuseConnected(AudioMuse::connect(&url, auth, &server))
-                });
+                self.spawn(move || Message::MuseConnected(AudioMuse::connect(&url, auth, &server)));
             }
         }
         ui.add_space(20.0);
@@ -992,9 +981,7 @@ impl App {
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 let c = self.client.clone().unwrap();
                 let bytes = self.cache_gib as u64 * 1024 * 1024 * 1024;
-                self.spawn(ctx, move || {
-                    Message::CacheChanged(c.set_audio_cache_limit(bytes))
-                });
+                self.spawn(move || Message::CacheChanged(c.set_audio_cache_limit(bytes)));
             }
         });
         if let Some(info) = self.cache_info {
@@ -1015,7 +1002,7 @@ impl App {
             .clicked()
         {
             let c = self.client.clone().unwrap();
-            self.spawn(ctx, move || Message::CacheInfo(c.cache_stats()));
+            self.spawn(move || Message::CacheInfo(c.cache_stats()));
         }
         if ui
             .add_enabled(
@@ -1026,7 +1013,7 @@ impl App {
         {
             self.prefetcher.clear();
             let c = self.client.clone().unwrap();
-            self.spawn(ctx, move || {
+            self.spawn(move || {
                 let mut result = c.clear_cache();
                 for _ in 0..20 {
                     if result.is_ok() {
@@ -1043,34 +1030,7 @@ impl App {
             .add_enabled(!self.busy, egui::Button::new("Отключиться от Navidrome"))
             .clicked()
         {
-            self.end_wave();
-            self.prefetcher.clear();
-            self.stop();
-            self.client = None;
-            self.session_revision = self.session_revision.wrapping_add(1);
-            self.muse = None;
-            self.moods.clear();
-            self.songs.clear();
-            self.albums.clear();
-            self.artists.clear();
-            self.genres.clear();
-            self.genre.clear();
-            self.cache_info = None;
-            self.artist_filter.clear();
-            self.album_artist = None;
-            self.album_offset = 0;
-            self.sleep_timer = SleepTimer::Off;
-            self.library_view = LibraryView::Songs;
-            self.playlists.clear();
-            self.queue.clear();
-            self.queue_index = None;
-            self.resume_position = None;
-            self.open_playlist = None;
-            self.selected = None;
-            self.cover = None;
-            self.lyrics.clear();
-            self.lyrics_song = None;
-            self.status = "Соединение закрыто".into();
+            self.disconnect();
         }
     }
 }

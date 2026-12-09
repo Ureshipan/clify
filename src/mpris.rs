@@ -1,4 +1,4 @@
-//! MPRIS bridge; D-Bus callbacks are forwarded to the GUI thread.
+//! MPRIS bridge; D-Bus callbacks are forwarded to the application thread.
 use clify::queue::RepeatMode;
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 use std::sync::mpsc::Sender;
@@ -34,14 +34,10 @@ pub struct State {
     pub can_previous: bool,
     pub can_next: bool,
 }
-fn send(tx: &Sender<super::Message>, ctx: &eframe::egui::Context, command: Control) {
+fn send(tx: &Sender<super::Message>, command: Control) {
     let _ = tx.send(super::Message::Mpris(command));
-    ctx.request_repaint();
 }
-pub fn start(
-    tx: Sender<super::Message>,
-    ctx: eframe::egui::Context,
-) -> tokio::sync::mpsc::UnboundedSender<State> {
+pub fn start(tx: Sender<super::Message>) -> tokio::sync::mpsc::UnboundedSender<State> {
     let (state_tx, mut state_rx) = tokio::sync::mpsc::unbounded_channel::<State>();
     std::thread::spawn(move || {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -52,13 +48,13 @@ pub fn start(
         };
         runtime.block_on(async move {
             let Ok(player) = Player::builder("clify").identity("CLIFY").can_control(true).build().await else { return; };
-            macro_rules! on { ($method:ident, $action:expr) => {{ let tx = tx.clone(); let ctx = ctx.clone(); player.$method(move |_| send(&tx, &ctx, $action)); }}; }
+            macro_rules! on { ($method:ident, $action:expr) => {{ let tx = tx.clone(); player.$method(move |_| send(&tx, $action)); }}; }
             on!(connect_play, Control::Play); on!(connect_pause, Control::Pause); on!(connect_play_pause, Control::PlayPause);
             on!(connect_stop, Control::Stop); on!(connect_next, Control::Next); on!(connect_previous, Control::Previous);
-            { let tx = tx.clone(); let ctx = ctx.clone(); player.connect_seek(move |_, t| send(&tx, &ctx, Control::Seek(t.as_micros() as f64 / 1_000_000.0))); }
-            { let tx = tx.clone(); let ctx = ctx.clone(); player.connect_set_position(move |_, id, t| send(&tx, &ctx, Control::SetPosition(id.to_string(), t.as_micros() as f64 / 1_000_000.0))); }
-            { let tx = tx.clone(); let ctx = ctx.clone(); player.connect_set_volume(move |_, v| send(&tx, &ctx, Control::Volume(v))); }
-            { let tx = tx.clone(); let ctx = ctx.clone(); player.connect_set_loop_status(move |_, v| send(&tx, &ctx, Control::Repeat(match v { LoopStatus::None => RepeatMode::Off, LoopStatus::Track => RepeatMode::One, LoopStatus::Playlist => RepeatMode::All }))); }
+            { let tx = tx.clone(); player.connect_seek(move |_, t| send(&tx, Control::Seek(t.as_micros() as f64 / 1_000_000.0))); }
+            { let tx = tx.clone(); player.connect_set_position(move |_, id, t| send(&tx, Control::SetPosition(id.to_string(), t.as_micros() as f64 / 1_000_000.0))); }
+            { let tx = tx.clone(); player.connect_set_volume(move |_, v| send(&tx, Control::Volume(v))); }
+            { let tx = tx.clone(); player.connect_set_loop_status(move |_, v| send(&tx, Control::Repeat(match v { LoopStatus::None => RepeatMode::Off, LoopStatus::Track => RepeatMode::One, LoopStatus::Playlist => RepeatMode::All }))); }
             let run = player.run(); tokio::pin!(run); let mut previous: Option<State> = None;
             loop {
                 tokio::select! {
@@ -105,7 +101,7 @@ mod tests {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let state = start(tx, eframe::egui::Context::default());
+        let state = start(tx);
         state
             .send(State {
                 id: "/org/clify/track/t7".into(),

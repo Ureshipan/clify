@@ -1,7 +1,9 @@
+#[cfg(feature = "desktop")]
+mod gui;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod player;
-mod ui;
+mod tui;
 use clify::{
     audiomuse::{AudioMuse, Authentication, Mood, SimilarOptions},
     cache::CacheStats,
@@ -11,7 +13,6 @@ use clify::{
     sleep_timer::SleepTimer,
     Album, Artist, CachedAudio, Client, Playlist, SavedQueue, Song,
 };
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText, TextureHandle};
 use std::collections::BTreeMap;
 use std::{
     sync::{
@@ -22,16 +23,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([720.0, 500.0]),
-        ..Default::default()
-    };
-    eframe::run_native("CLIFY", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--gui"] {
+        #[cfg(feature = "desktop")]
+        return gui::run().map_err(Into::into);
+        #[cfg(not(feature = "desktop"))]
+        return Err("Для графического окна запустите cargo run --features desktop -- --gui".into());
+    }
+    tui::run(&args)
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Library,
@@ -41,12 +44,14 @@ enum Page {
     Queue,
     Lyrics,
 }
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, PartialEq)]
 enum LibraryView {
     Songs,
     Albums,
     Artists,
 }
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, PartialEq)]
 enum MixMode {
     Navidrome,
@@ -136,23 +141,31 @@ struct App {
     server: String,
     username: String,
     password: String,
+    #[cfg(feature = "desktop")]
     page: Page,
     busy: bool,
     status: String,
+    #[cfg(feature = "desktop")]
     query: String,
+    #[cfg(feature = "desktop")]
     library_view: LibraryView,
     albums: Vec<Album>,
     artists: Vec<Artist>,
     album_offset: usize,
     album_artist: Option<String>,
+    #[cfg(feature = "desktop")]
     artist_filter: String,
     songs: Vec<Song>,
     playlists: Vec<Playlist>,
     selected: Option<Song>,
-    cover: Option<TextureHandle>,
+    #[cfg(feature = "desktop")]
+    cover: Option<eframe::egui::TextureHandle>,
+    #[cfg(feature = "desktop")]
+    cover_bytes: Option<Vec<u8>>,
     lyrics_song: Option<String>,
     lyrics: Vec<Lyrics>,
     lyrics_index: usize,
+    #[cfg(feature = "desktop")]
     playlist_name: String,
     open_playlist: Option<String>,
     mix_count: usize,
@@ -173,9 +186,11 @@ struct App {
     paused: bool,
     volume: u8,
     position: f64,
+    #[cfg(feature = "desktop")]
     seek_preview: Option<f64>,
     duration: f64,
     position_in_flight: bool,
+    position_anchor: Instant,
     loading_audio: bool,
     last_position_request: Instant,
     last_listened_position: Option<f64>,
@@ -197,7 +212,9 @@ struct App {
     moods: BTreeMap<String, Vec<Mood>>,
     mood_index: usize,
     mood_name: String,
+    #[cfg(feature = "desktop")]
     mix_mode: MixMode,
+    #[cfg(feature = "desktop")]
     artist: String,
     mix_radius: bool,
     mix_artist_limit: bool,
@@ -205,30 +222,10 @@ struct App {
     temperature: f32,
 }
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let mut fonts = FontDefinitions::default();
-        fonts.font_data.insert(
-            "cyrillic".into(),
-            FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf")).into(),
-        );
-        fonts
-            .families
-            .get_mut(&FontFamily::Proportional)
-            .unwrap()
-            .insert(0, "cyrillic".into());
-        fonts
-            .families
-            .get_mut(&FontFamily::Monospace)
-            .unwrap()
-            .insert(0, "cyrillic".into());
-        cc.egui_ctx.set_fonts(fonts);
+    fn new(preferences: Option<Preferences>) -> Self {
         let (tx, rx) = mpsc::channel();
         #[cfg(target_os = "linux")]
-        let mpris = mpris::start(tx.clone(), cc.egui_ctx.clone());
-        let preferences = cc
-            .storage
-            .and_then(|s| s.get_string("clify.preferences"))
-            .and_then(|s| serde_json::from_str::<Preferences>(&s).ok());
+        let mpris = mpris::start(tx.clone());
         let palette = preferences.as_ref().map(|p| p.palette.min(3)).unwrap_or(0);
         let volume = preferences
             .as_ref()
@@ -256,23 +253,31 @@ impl App {
             server: "http://localhost:4533".into(),
             username: String::new(),
             password: String::new(),
+            #[cfg(feature = "desktop")]
             page: Page::Library,
             busy: false,
             status: "Подключитесь к Navidrome, чтобы начать".into(),
+            #[cfg(feature = "desktop")]
             query: String::new(),
+            #[cfg(feature = "desktop")]
             library_view: LibraryView::Songs,
             albums: vec![],
             artists: vec![],
             album_offset: 0,
             album_artist: None,
+            #[cfg(feature = "desktop")]
             artist_filter: String::new(),
             songs: vec![],
             playlists: vec![],
             selected: None,
+            #[cfg(feature = "desktop")]
             cover: None,
+            #[cfg(feature = "desktop")]
+            cover_bytes: None,
             lyrics_song: None,
             lyrics: vec![],
             lyrics_index: 0,
+            #[cfg(feature = "desktop")]
             playlist_name: String::new(),
             open_playlist: None,
             mix_count: 30,
@@ -293,9 +298,11 @@ impl App {
             paused: false,
             volume,
             position: 0.0,
+            #[cfg(feature = "desktop")]
             seek_preview: None,
             duration: 0.0,
             position_in_flight: false,
+            position_anchor: Instant::now(),
             loading_audio: false,
             last_position_request: Instant::now(),
             last_listened_position: None,
@@ -317,7 +324,9 @@ impl App {
             moods: BTreeMap::new(),
             mood_index: 0,
             mood_name: String::new(),
+            #[cfg(feature = "desktop")]
             mix_mode: MixMode::Navidrome,
+            #[cfg(feature = "desktop")]
             artist: String::new(),
             mix_radius: true,
             mix_artist_limit: true,
@@ -325,31 +334,77 @@ impl App {
             temperature: 1.0,
         }
     }
-    fn accent(&self) -> Color32 {
-        [
-            Color32::from_rgb(152, 237, 181),
-            Color32::from_rgb(121, 193, 255),
-            Color32::from_rgb(225, 162, 255),
-            Color32::from_rgb(255, 183, 119),
-        ][self.palette]
+    fn preferences(&self) -> Preferences {
+        Preferences {
+            palette: self.palette,
+            volume: self.volume,
+            cache_gib: self.cache_gib,
+            prefetch: self.prefetch_enabled,
+            repeat: self.repeat,
+            replay_gain: self.replay_gain,
+        }
     }
-    fn spawn(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Message + Send + 'static) {
+    fn spawn(&mut self, work: impl FnOnce() -> Message + Send + 'static) {
         self.busy = true;
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(work());
-            ctx.request_repaint();
         });
     }
-    fn connect(&mut self, ctx: &egui::Context) {
+    fn disconnect(&mut self) {
+        self.end_wave();
+        self.prefetcher.clear();
+        self.stop();
+        self.client = None;
+        self.session_revision = self.session_revision.wrapping_add(1);
+        self.muse = None;
+        self.password.clear();
+        self.muse_password.clear();
+        self.muse_token.clear();
+        self.moods.clear();
+        self.songs.clear();
+        self.albums.clear();
+        self.artists.clear();
+        self.genres.clear();
+        self.genre.clear();
+        self.cache_info = None;
+        #[cfg(feature = "desktop")]
+        {
+            self.artist_filter.clear();
+        }
+        self.album_artist = None;
+        self.album_offset = 0;
+        self.sleep_timer = SleepTimer::Off;
+        #[cfg(feature = "desktop")]
+        {
+            self.library_view = LibraryView::Songs;
+        }
+        self.playlists.clear();
+        self.queue.clear();
+        self.queue_index = None;
+        self.resume_position = None;
+        self.open_playlist = None;
+        self.selected = None;
+        #[cfg(feature = "desktop")]
+        {
+            self.cover = None;
+        }
+        #[cfg(feature = "desktop")]
+        {
+            self.cover_bytes = None;
+        }
+        self.lyrics.clear();
+        self.lyrics_song = None;
+        self.status = "Соединение закрыто".into();
+    }
+    fn connect(&mut self) {
         let (server, user, pass) = (
             self.server.clone(),
             self.username.clone(),
             self.password.clone(),
         );
         let cache_limit = self.cache_gib as u64 * 1024 * 1024 * 1024;
-        self.spawn(ctx, move || {
+        self.spawn(move || {
             Message::Connected(Client::new(&server, &user, &pass).and_then(|c| {
                 c.ping()?;
                 c.set_audio_cache_limit(cache_limit)?;
@@ -357,10 +412,10 @@ impl App {
             }))
         });
     }
-    fn load_songs(&mut self, ctx: &egui::Context, query: Option<String>) {
+    fn load_songs(&mut self, query: Option<String>) {
         if let Some(c) = self.client.clone() {
             self.open_playlist = None;
-            self.spawn(ctx, move || {
+            self.spawn(move || {
                 Message::Songs(match query {
                     Some(q) => c.search(&q),
                     None => c.random_songs(),
@@ -368,36 +423,36 @@ impl App {
             });
         }
     }
-    fn select(&mut self, song: Song, ctx: &egui::Context) {
+    fn select(&mut self, song: Song) {
         self.selected = Some(song.clone());
-        self.cover = None;
+        #[cfg(feature = "desktop")]
+        {
+            self.cover = None;
+            self.cover_bytes = None;
+        }
         if let Some(id) = song.cover_art {
-            self.load_cover(id, ctx);
+            self.load_cover(id);
         } else if let Some(c) = self.client.clone() {
             let id = song.id;
             let revision = self.session_revision;
             let tx = self.tx.clone();
-            let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let result = c.song(&id);
                 let _ = tx.send(Message::SongDetails(revision, id, result));
-                ctx.request_repaint();
             });
         }
     }
-    fn load_cover(&self, id: String, ctx: &egui::Context) {
+    fn load_cover(&self, id: String) {
         if let Some(c) = self.client.clone() {
             let revision = self.session_revision;
             let tx = self.tx.clone();
-            let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let result = c.cover(&id);
                 let _ = tx.send(Message::Cover(revision, id, result));
-                ctx.request_repaint();
             });
         }
     }
-    fn play(&mut self, ctx: &egui::Context) {
+    fn play(&mut self) {
         self.end_wave();
         if let Some((index, _)) = self.resume_position {
             if self
@@ -406,7 +461,7 @@ impl App {
                 .zip(self.selected.as_ref())
                 .is_some_and(|(queued, selected)| queued.id == selected.id)
             {
-                self.play_index(index, ctx);
+                self.play_index(index);
                 return;
             }
             self.resume_position = None;
@@ -414,11 +469,11 @@ impl App {
         if let Some(song) = &self.selected {
             if let Some(index) = self.songs.iter().position(|s| s.id == song.id) {
                 self.queue = self.songs.clone();
-                self.play_index(index, ctx);
+                self.play_index(index);
                 return;
             }
             self.queue = vec![song.clone()];
-            self.play_index(0, ctx);
+            self.play_index(0);
         }
     }
     fn end_wave(&mut self) {
@@ -426,7 +481,7 @@ impl App {
         self.wave_loading = false;
         self.wave_revision = self.wave_revision.wrapping_add(1);
     }
-    fn start_wave(&mut self, source: WaveSource, ctx: &egui::Context) {
+    fn start_wave(&mut self, source: WaveSource) {
         self.end_wave();
         self.prefetcher.clear();
         self.stop();
@@ -435,9 +490,9 @@ impl App {
         self.resume_position = None;
         self.wave = Some(source);
         self.status = "Подбираем треки для волны…".into();
-        self.refill_wave(ctx);
+        self.refill_wave();
     }
-    fn refill_wave(&mut self, ctx: &egui::Context) {
+    fn refill_wave(&mut self) {
         if self.wave_loading {
             return;
         }
@@ -447,7 +502,6 @@ impl App {
         let muse = self.muse.clone();
         let last_id = self.queue.last().map(|s| s.id.clone());
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
         let revision = self.wave_revision;
         self.wave_loading = true;
         std::thread::spawn(move || {
@@ -462,7 +516,6 @@ impl App {
                     .and_then(|m| m.similar("", Some((&mood, index)), options)),
             };
             let _ = tx.send(Message::WaveRefill(revision, result));
-            ctx.request_repaint();
         });
     }
     fn schedule_prefetch(&self) {
@@ -486,7 +539,7 @@ impl App {
             }
         }
     }
-    fn play_index(&mut self, index: usize, ctx: &egui::Context) {
+    fn play_index(&mut self, index: usize) {
         let (Some(c), Some(song)) = (self.client.clone(), self.queue.get(index).cloned()) else {
             return;
         };
@@ -500,18 +553,16 @@ impl App {
         self.queue_index = Some(index);
         self.loading_audio = true;
         self.status = format!("Подготовка трека: {}", song.title);
-        self.select(song.clone(), ctx);
+        self.select(song.clone());
         let cancelled = Arc::new(AtomicBool::new(false));
         self.foreground_cancel = Some(cancelled.clone());
         self.schedule_prefetch();
         let generation = self.player_generation;
         let tx = self.tx.clone();
-        let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result =
                 c.acquire_audio_with_cancel(&song.id, &|| cancelled.load(Ordering::Relaxed));
             let _ = tx.send(Message::AudioReady(generation, index, result));
-            ctx.request_repaint();
         });
     }
     fn start_cached(&mut self, index: usize, audio: CachedAudio) {
@@ -533,6 +584,7 @@ impl App {
                     let _ = c.scrobble(&song_id, false);
                 });
                 self.position = 0.0;
+                self.position_anchor = Instant::now();
                 self.duration = song.duration as f64;
                 self.last_position_request = Instant::now() - Duration::from_secs(2);
                 self.status = if mpv {
@@ -567,26 +619,35 @@ impl App {
         self.loading_audio = false;
         self.position_in_flight = false;
         self.position = 0.0;
-        self.seek_preview = None;
+        #[cfg(feature = "desktop")]
+        {
+            self.seek_preview = None;
+        }
     }
-    fn player_command(
-        &self,
-        ctx: &egui::Context,
-        action: PlayerAction,
-        command: serde_json::Value,
-    ) {
+    fn player_command(&self, action: PlayerAction, command: serde_json::Value) {
         if let Some(ipc) = self.player.as_ref().and_then(|p| p.ipc()) {
             let tx = self.tx.clone();
-            let ctx = ctx.clone();
             let generation = self.player_generation;
             std::thread::spawn(move || {
                 let result = player::command(&ipc, command);
                 let _ = tx.send(Message::PlayerResult(generation, action, result));
-                ctx.request_repaint();
             });
         }
     }
-    fn request_position(&mut self, ctx: &egui::Context) {
+    fn visual_position(&self) -> f64 {
+        let elapsed = if self.paused || self.player.is_none() {
+            0.0
+        } else {
+            self.position_anchor.elapsed().as_secs_f64()
+        };
+        let position = self.position + elapsed;
+        if self.duration > 0.0 {
+            position.min(self.duration)
+        } else {
+            position
+        }
+    }
+    fn request_position(&mut self) {
         if self.position_in_flight || self.last_position_request.elapsed() < Duration::from_secs(1)
         {
             return;
@@ -596,7 +657,6 @@ impl App {
             self.last_position_request = Instant::now();
             let generation = self.player_generation;
             let tx = self.tx.clone();
-            let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let position =
                     player::command(&ipc, serde_json::json!(["get_property", "time-pos"]));
@@ -610,11 +670,10 @@ impl App {
                     Ok((position, duration))
                 });
                 let _ = tx.send(Message::Position(generation, result));
-                ctx.request_repaint();
             });
         }
     }
-    fn step(&mut self, offset: isize, ctx: &egui::Context) {
+    fn step(&mut self, offset: isize) {
         let Some(current) = self.queue_index else {
             return;
         };
@@ -635,10 +694,10 @@ impl App {
                 }
             });
         if let Some(index) = next {
-            self.play_index(index, ctx);
+            self.play_index(index);
         }
     }
-    fn poll(&mut self, ctx: &egui::Context) {
+    fn poll(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Message::PlayerResult(generation, action, result) => {
@@ -646,7 +705,11 @@ impl App {
                         match result {
                             Ok(_) => {
                                 if let PlayerAction::Pause(value) = action {
-                                    self.paused = value;
+                                    if self.paused != value {
+                                        self.position = self.visual_position();
+                                        self.position_anchor = Instant::now();
+                                        self.paused = value;
+                                    }
                                 }
                             }
                             Err(e) => self.status = e,
@@ -661,7 +724,6 @@ impl App {
                                 if self.queue_index == Some(index) && target > 0.0 {
                                     self.last_listened_position = None;
                                     self.player_command(
-                                        ctx,
                                         PlayerAction::Seek,
                                         serde_json::json!(["seek", target, "absolute+exact"]),
                                     );
@@ -677,6 +739,7 @@ impl App {
                             }
                             self.last_listened_position = Some(position);
                             self.position = position;
+                            self.position_anchor = Instant::now();
                             if duration > 0.0 {
                                 self.duration = duration;
                             }
@@ -685,7 +748,7 @@ impl App {
                 }
                 #[cfg(target_os = "linux")]
                 Message::Mpris(command) => {
-                    self.mpris_control(command, ctx);
+                    self.mpris_control(command);
                 }
                 Message::CacheInfo(result) => {
                     self.busy = false;
@@ -753,7 +816,7 @@ impl App {
                                         && !self.loading_audio
                                         && next < self.queue.len()
                                     {
-                                        self.play_index(next, ctx);
+                                        self.play_index(next);
                                     }
                                 }
                             }
@@ -782,7 +845,7 @@ impl App {
                         if self.selected.as_ref().is_some_and(|s| s.id == id) {
                             self.selected = Some(song.clone());
                             if let Some(cover) = song.cover_art.clone() {
-                                self.load_cover(cover, ctx);
+                                self.load_cover(cover);
                             }
                         }
                         if let Some(index) = self
@@ -802,15 +865,12 @@ impl App {
                     }
                     if self.selected.as_ref().and_then(|s| s.cover_art.as_ref()) == Some(&id) {
                         if let Ok(bytes) = result {
-                            if let Ok(img) = image::load_from_memory(&bytes) {
-                                let image = img.to_rgba8();
-                                let size = [image.width() as usize, image.height() as usize];
-                                self.cover = Some(ctx.load_texture(
-                                    "cover",
-                                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                                    Default::default(),
-                                ));
+                            #[cfg(feature = "desktop")]
+                            {
+                                self.cover_bytes = Some(bytes);
                             }
+                            #[cfg(not(feature = "desktop"))]
+                            let _ = bytes;
                         }
                     }
                 }
@@ -841,7 +901,7 @@ impl App {
                             self.client = Some(c);
                             self.password.clear();
                             self.status = "Подключено к Navidrome".into();
-                            self.load_songs(ctx, None);
+                            self.load_songs(None);
                         }
                         Err(e) => self.status = e,
                     }
@@ -910,7 +970,7 @@ impl App {
                                 .unwrap_or(0);
                             self.queue_index = Some(index);
                             self.resume_position = Some((index, saved.position as f64 / 1000.0));
-                            self.select(self.queue[index].clone(), ctx);
+                            self.select(self.queue[index].clone());
                             self.status = "Очередь восстановлена; нажмите PLAY".into();
                         }
                         Ok(_) => self.status = "На сервере нет сохранённой очереди".into(),
@@ -1033,10 +1093,10 @@ impl App {
                     .queue_index
                     .and_then(|i| queue::next_after_completion(i, self.queue.len(), mode))
                 {
-                    self.play_index(next, ctx);
+                    self.play_index(next);
                 } else if self.wave.is_some() {
                     self.status = "Загружаем продолжение волны…".into();
-                    self.refill_wave(ctx);
+                    self.refill_wave();
                 } else {
                     self.prefetcher.clear();
                     self.status = "Очередь воспроизведена".into();
@@ -1058,9 +1118,9 @@ impl App {
                 .queue_index
                 .is_some_and(|i| self.queue.len().saturating_sub(i + 1) < 5)
         {
-            self.refill_wave(ctx);
+            self.refill_wave();
         }
-        self.request_position(ctx);
+        self.request_position();
         #[cfg(target_os = "linux")]
         self.publish_mpris();
     }
@@ -1069,40 +1129,37 @@ impl App {
         format!("/org/clify/track/t{}", self.player_generation)
     }
     #[cfg(target_os = "linux")]
-    fn mpris_control(&mut self, control: mpris::Control, ctx: &egui::Context) {
+    fn mpris_control(&mut self, control: mpris::Control) {
         use mpris::Control;
         let mpv = self.player.as_ref().is_some_and(|p| p.is_mpv);
         match control {
             Control::Play if mpv && self.paused => self.player_command(
-                ctx,
                 PlayerAction::Pause(false),
                 serde_json::json!(["set_property", "pause", false]),
             ),
             Control::Play if self.player.is_none() && !self.loading_audio => {
                 if let Some(i) = self.queue_index {
-                    self.play_index(i, ctx);
+                    self.play_index(i);
                 } else {
-                    self.play(ctx);
+                    self.play();
                 }
             }
             Control::Pause if mpv && !self.paused => self.player_command(
-                ctx,
                 PlayerAction::Pause(true),
                 serde_json::json!(["set_property", "pause", true]),
             ),
             Control::PlayPause if mpv => {
                 let value = !self.paused;
                 self.player_command(
-                    ctx,
                     PlayerAction::Pause(value),
                     serde_json::json!(["set_property", "pause", value]),
                 );
             }
             Control::PlayPause if self.player.is_none() && !self.loading_audio => {
                 if let Some(i) = self.queue_index {
-                    self.play_index(i, ctx);
+                    self.play_index(i);
                 } else {
-                    self.play(ctx);
+                    self.play();
                 }
             }
             Control::Stop => {
@@ -1111,12 +1168,11 @@ impl App {
                 self.prefetcher.clear();
                 self.stop();
             }
-            Control::Next => self.step(1, ctx),
-            Control::Previous => self.step(-1, ctx),
+            Control::Next => self.step(1),
+            Control::Previous => self.step(-1),
             Control::Seek(offset) if mpv => {
                 self.last_listened_position = None;
                 self.player_command(
-                    ctx,
                     PlayerAction::Seek,
                     serde_json::json!(["seek", offset, "relative+exact"]),
                 );
@@ -1124,7 +1180,6 @@ impl App {
             Control::SetPosition(id, position) if mpv && id == self.track_path() => {
                 self.last_listened_position = None;
                 self.player_command(
-                    ctx,
                     PlayerAction::Seek,
                     serde_json::json!(["seek", position.max(0.0), "absolute+exact"]),
                 );
@@ -1136,7 +1191,6 @@ impl App {
             Control::Volume(volume) if mpv && volume.is_finite() => {
                 self.volume = (volume.clamp(0.0, 1.0) * 100.0).round() as u8;
                 self.player_command(
-                    ctx,
                     PlayerAction::Volume,
                     serde_json::json!(["set_property", "volume", self.volume]),
                 );
@@ -1192,301 +1246,9 @@ impl App {
             self.last_mpris = Some(state);
         }
     }
-    fn heading(ui: &mut egui::Ui, small: &str, title: &str, subtitle: &str, accent: Color32) {
-        ui.label(RichText::new(small).size(11.0).color(accent).monospace());
-        ui.add_space(5.0);
-        ui.heading(RichText::new(title).size(29.0).strong());
-        ui.label(RichText::new(subtitle).color(Color32::from_gray(145)));
-        ui.add_space(16.0);
-    }
 }
 impl Drop for App {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-impl eframe::App for App {
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if let Ok(json) = serde_json::to_string(&Preferences {
-            palette: self.palette,
-            volume: self.volume,
-            cache_gib: self.cache_gib,
-            prefetch: self.prefetch_enabled,
-            repeat: self.repeat,
-            replay_gain: self.replay_gain,
-        }) {
-            storage.set_string("clify.preferences", json);
-        }
-    }
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.poll(ctx);
-        ctx.request_repaint_after(Duration::from_millis(500));
-        let accent = self.accent();
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(13, 17, 19);
-        visuals.window_fill = Color32::from_rgb(20, 26, 28);
-        visuals.override_text_color = Some(Color32::from_rgb(225, 235, 229));
-        visuals.selection.bg_fill = accent.linear_multiply(0.32);
-        visuals.extreme_bg_color = Color32::from_rgb(18, 24, 25);
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(23, 31, 30);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(23, 31, 30);
-        visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0_f32, Color32::from_rgb(45, 60, 54));
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(36, 51, 44);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(36, 51, 44);
-        visuals.widgets.hovered.bg_stroke =
-            egui::Stroke::new(1.0_f32, accent.linear_multiply(0.65));
-        visuals.widgets.active.weak_bg_fill = accent.linear_multiply(0.27);
-        visuals.widgets.active.bg_fill = accent.linear_multiply(0.35);
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, accent);
-        for widget in [
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-        ] {
-            widget.corner_radius = egui::CornerRadius::same(5);
-        }
-        ctx.set_visuals(visuals);
-        ctx.style_mut(|style| {
-            style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-            style.spacing.button_padding = egui::vec2(10.0, 6.0);
-            style.spacing.interact_size.y = 30.0;
-        });
-        egui::TopBottomPanel::top("header").show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new("◈  CLIFY")
-                        .size(20.0)
-                        .strong()
-                        .color(accent)
-                        .monospace(),
-                );
-                ui.label(
-                    RichText::new("/  YOUR MUSIC, YOUR SIGNAL")
-                        .size(10.0)
-                        .color(Color32::GRAY)
-                        .monospace(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(15.0);
-                    ui.label(
-                        RichText::new(if self.client.is_some() {
-                            "● ONLINE"
-                        } else {
-                            "○ OFFLINE"
-                        })
-                        .size(11.0)
-                        .color(accent)
-                        .monospace(),
-                    );
-                });
-            });
-            ui.add_space(8.0);
-        });
-        egui::TopBottomPanel::bottom("player").show(ctx, |ui| {
-            ui.separator();
-            ui.add_space(7.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(12.0);
-                if ui.button("⏮").clicked() {
-                    self.step(-1, ctx);
-                }
-                let mpv = self.player.as_ref().is_some_and(|p| p.is_mpv);
-                if mpv {
-                    if ui.button(if self.paused { "▶" } else { "⏸" }).clicked() {
-                        let pause = !self.paused;
-                        self.player_command(
-                            ctx,
-                            PlayerAction::Pause(pause),
-                            serde_json::json!(["set_property", "pause", pause]),
-                        );
-                    }
-                } else if ui.button("▶ PLAY").clicked() {
-                    self.play(ctx);
-                }
-                if ui.button("■").clicked() {
-                    self.resume_position = None;
-                    self.end_wave();
-                    self.prefetcher.clear();
-                    self.stop();
-                }
-                if ui.button("⏭").clicked() {
-                    self.step(1, ctx);
-                }
-                if ui
-                    .add_enabled(
-                        !self.loading_audio && self.queue_index.is_some(),
-                        egui::Button::new("🔀"),
-                    )
-                    .on_hover_text("Перемешать следующие треки")
-                    .clicked()
-                {
-                    if let Some(index) = self.queue_index {
-                        queue::shuffle_upcoming(&mut self.queue, index, &mut rand::thread_rng());
-                        self.schedule_prefetch();
-                    }
-                }
-                let repeat_label = if self.wave.is_some() {
-                    "Волна · повтор выкл"
-                } else {
-                    self.repeat.label()
-                };
-                if ui
-                    .button(repeat_label)
-                    .on_hover_text("Режим повтора действует для обычной очереди")
-                    .clicked()
-                {
-                    self.repeat = self.repeat.next();
-                    self.schedule_prefetch();
-                }
-                ui.add_space(8.0);
-                let text = self
-                    .queue_index
-                    .and_then(|i| self.queue.get(i))
-                    .filter(|_| self.player.is_some())
-                    .map(|s| format!("{} — {}", s.artist, s.title))
-                    .unwrap_or_else(|| "Выберите трек".into());
-                ui.label(text);
-            });
-            if self.player.as_ref().is_some_and(|p| p.is_mpv) {
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    let mut position = self
-                        .seek_preview
-                        .unwrap_or(self.position)
-                        .min(self.duration.max(0.0));
-                    let seek = ui.add_enabled(
-                        self.duration > 0.0,
-                        egui::Slider::new(&mut position, 0.0..=self.duration.max(1.0))
-                            .show_value(false)
-                            .text(format!(
-                                "{}:{:02} / {}:{:02}",
-                                self.position as u64 / 60,
-                                self.position as u64 % 60,
-                                self.duration as u64 / 60,
-                                self.duration as u64 % 60
-                            )),
-                    );
-                    if seek.dragged() {
-                        self.seek_preview = Some(position);
-                    }
-                    if seek.drag_stopped() || (seek.changed() && !seek.dragged()) {
-                        self.seek_preview = None;
-                        self.last_listened_position = None;
-                        self.player_command(
-                            ctx,
-                            PlayerAction::Seek,
-                            serde_json::json!(["seek", position, "absolute+exact"]),
-                        );
-                        self.position = position;
-                    }
-                    ui.label("Громкость");
-                    let volume = ui.add(egui::Slider::new(&mut self.volume, 0..=100));
-                    if volume.drag_stopped() || (volume.changed() && !volume.dragged()) {
-                        self.player_command(
-                            ctx,
-                            PlayerAction::Volume,
-                            serde_json::json!(["set_property", "volume", self.volume]),
-                        );
-                    }
-                });
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                ui.label(RichText::new(&self.status).size(11.0).color(Color32::GRAY));
-            });
-            ui.add_space(7.0);
-        });
-        egui::SidePanel::left("navigation")
-            .resizable(false)
-            .exact_width(185.0)
-            .show(ctx, |ui| {
-                ui.add_space(28.0);
-                ui.label(
-                    RichText::new("  НАВИГАЦИЯ")
-                        .size(10.0)
-                        .color(Color32::GRAY)
-                        .monospace(),
-                );
-                ui.add_space(12.0);
-                for (page, label) in [
-                    (Page::Library, "  ◫   Медиатека"),
-                    (Page::Mix, "  ◉   Микс"),
-                    (Page::Playlists, "  ≡   Плейлисты"),
-                    (Page::Queue, "  ▷   Очередь"),
-                    (Page::Lyrics, "  ♫   Текст песни"),
-                    (Page::Settings, "  ⚙   Настройки"),
-                ] {
-                    if ui.selectable_label(self.page == page, label).clicked() {
-                        self.page = page;
-                    }
-                    ui.add_space(8.0);
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new("  CLIFY  /  0.1.0")
-                            .size(10.0)
-                            .color(Color32::DARK_GRAY)
-                            .monospace(),
-                    );
-                    ui.add_space(15.0);
-                });
-            });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_space(22.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(20.0);
-                    ui.vertical(|ui| {
-                        if self.client.is_none() {
-                            self.login_ui(ui, ctx, accent);
-                        } else {
-                            match self.page {
-                                Page::Library => self.library_ui(ui, ctx, accent),
-                                Page::Mix => self.mix_ui(ui, ctx, accent),
-                                Page::Playlists => self.playlists_ui(ui, ctx, accent),
-                                Page::Queue => self.queue_ui(ui, ctx, accent),
-                                Page::Lyrics => self.lyrics_ui(ui, ctx, accent),
-                                Page::Settings => self.settings_ui(ui, ctx, accent),
-                            }
-                        }
-                    });
-                });
-            });
-        });
-    }
-}
-impl App {
-    fn song_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if let Some(cover) = &self.cover {
-            ui.add(egui::Image::new(cover).fit_to_exact_size(egui::vec2(100.0, 100.0)));
-            ui.add_space(10.0);
-        }
-        if self.songs.is_empty() {
-            ui.label(RichText::new("Здесь пока нет треков").color(Color32::GRAY));
-        }
-        for (index, song) in self.songs.clone().into_iter().enumerate() {
-            let selected = self.selected.as_ref().map(|s| &s.id) == Some(&song.id);
-            let text = format!(
-                "{:02}   {}  —  {}     {}:{:02}",
-                index + 1,
-                song.artist,
-                song.title,
-                song.duration / 60,
-                song.duration % 60
-            );
-            let response = ui.selectable_label(selected, text);
-            if response.clicked() {
-                self.select(song.clone(), ctx);
-            }
-            if response.double_clicked() {
-                self.resume_position = None;
-                self.end_wave();
-                self.queue = self.songs.clone();
-                self.play_index(index, ctx);
-            }
-        }
     }
 }

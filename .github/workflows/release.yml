@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event.deleted != true
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: clify-linux-x86_64.tar.gz
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: clify-linux-aarch64.tar.gz
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            archive: clify-windows-x64.zip
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: clify-windows-arm64.zip
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: clify-macos-x86_64.tar.gz
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            archive: clify-macos-arm64.tar.gz
+    env:
+      BIN_DIR: target/${{ matrix.target }}/release
+      ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+      - name: Build the terminal client
+        run: cargo +stable build --locked --release --bin clify --target ${{ matrix.target }}
+      - name: Package and run the archived executable
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          tar -czf "$ARCHIVE" -C "$BIN_DIR" clify
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/clify" --help
+      - name: Package and run the archived Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -LiteralPath "$env:BIN_DIR/clify.exe" -DestinationPath $env:ARCHIVE
+          Expand-Archive -LiteralPath $env:ARCHIVE -DestinationPath "$env:RUNNER_TEMP/clify-smoke"
+          & "$env:RUNNER_TEMP/clify-smoke/clify.exe" --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: clify-*
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: sha256sum clify-linux-{x86_64,aarch64}.tar.gz clify-macos-{x86_64,arm64}.tar.gz clify-windows-{x64,arm64}.zip > SHA256SUMS
+        shell: bash
+      - name: Publish archives and checksums
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/clify-*.tar.gz
+            dist/clify-*.zip
+            dist/SHA256SUMS

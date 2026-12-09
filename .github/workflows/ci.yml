@@ -19,6 +19,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check optional graphical interface
+        run: cargo check --locked --all-features --all-targets
       - name: Tests
         run: cargo test --locked
       - name: MPRIS over an isolated D-Bus session
